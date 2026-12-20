@@ -1,0 +1,64 @@
+{
+  "name": "clair",
+  "version": "1.1.4",
+  "description": "Clair 데스크톱 웹 브라우저 (Electron 기반)",
+  "main": "main.js",
+  "scripts": {
+    "start": "set ELECTRON_RUN_AS_NODE=&& electron .",
+    "dist": "electron-packager . Clair --platform=win32 --arch=x64 --icon=build/icon.ico --out=dist --overwrite --ignore=\"^/dist\" --ignore=\"^/release\" --ignore=\"^/test\" --ignore=make-shortcut.ps1 --win32metadata.ProductName=Clair --win32metadata.FileDescription=Clair",
+    "installer": "npm run dist && electron-builder --win nsis --x64 --prepackaged dist/Clair-win32-x64",
+    "test": "set ELECTRON_RUN_AS_NODE=&& electron test/e2e.js",
+    "bundle": "esbuild preload.js --bundle --platform=node --external:electron --outfile=preload.bundle.js",
+    "prestart": "npm run bundle",
+    "pretest": "npm run bundle",
+    "predist": "npm run bundle"
+  },
+  "keywords": [
+    "browser",
+    "electron",
+    "chrome",
+    "whale"
+  ],
+  "author": "Clair Team",
+  "license": "MIT",
+  "devDependencies": {
+    "@electron/packager": "^18.3.6",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.28.2"
+  },
+  "productName": "Clair",
+  "build": {
+    "appId": "com.clair.browser",
+    "productName": "Clair",
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "Clair",
+      "uninstallDisplayName": "Clair",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "runAfterFinish": true,
+      "installerLanguages": [
+        "ko_KR"
+      ],
+      "language": "1042",
+      "artifactName": "Clair-Setup-${version}.exe"
+    }
+  },
+  "dependencies": {
+    "@ghostery/adblocker-electron": "^2.20.3",
+    "electron-chrome-extensions": "^4.10.0",
+    "electron-chrome-web-store": "^0.13.0"
+  }
+}
