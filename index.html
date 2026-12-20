@@ -103,6 +103,13 @@
           aria-label="주소 및 검색창"
           spellcheck="false"
         />
+        <button type="button" id="adblock-shield-btn" class="icon-btn shield-btn" aria-pressed="true" aria-label="사이트별 광고 차단 켜기/끄기" title="광고 차단 켜짐 (클릭하여 이 사이트 예외 추가)">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+            <path class="shield-check" d="M9 12l2 2 4-4" />
+            <path class="shield-slash" d="M4 4l16 16" />
+          </svg>
+        </button>
         <button type="button" id="bookmark-star-btn" class="icon-btn star-btn" aria-pressed="false" aria-label="현재 페이지 북마크 추가/해제" title="북마크에 추가 (Ctrl+D)">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
@@ -128,6 +135,19 @@
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <circle cx="11" cy="11" r="8" />
             <path d="M21 21l-4.35-4.35M11 8v6M8 11h6" />
+          </svg>
+        </button>
+        <button type="button" id="reader-mode-btn" class="icon-btn" aria-pressed="false" aria-label="읽기 모드 켜기/끄기" title="읽기 모드 (본문 집중 보기)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+            <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
+          </svg>
+        </button>
+        <button type="button" id="vertical-tabs-btn" class="icon-btn" aria-pressed="false" aria-label="세로 탭 전환" title="세로 탭 켜기/끄기">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="2" />
+            <path d="M9 3v18" />
+            <path d="M5.5 8h1.5M5.5 12h1.5M5.5 16h1.5" />
           </svg>
         </button>
         <button type="button" id="devtools-btn" class="icon-btn" aria-label="개발자 도구 열기 (F12)" title="현재 탭 개발자 도구 (F12)">
@@ -156,9 +176,25 @@
     <!-- 스크린 리더 상태 알림 영역 -->
     <p id="a11y-status" class="sr-only" role="status" aria-live="polite"></p>
 
-    <!-- 메인 본문: 웹뷰 컨테이너 + 웨일 스타일 사이드바 -->
+    <!-- 메인 본문: 세로 탭 레일 + 웹뷰 컨테이너 + 웨일 스타일 사이드바 -->
     <main class="workspace">
+      <aside id="vertical-tab-rail" class="vertical-tab-rail" hidden aria-label="세로 탭 목록"></aside>
       <div id="viewports-container" class="viewports-container">
+        <!-- 읽기 모드 오버레이 -->
+        <article id="reader-view" class="reader-view" data-theme="dark" hidden aria-label="읽기 모드">
+          <div class="reader-toolbar">
+            <span id="reader-site" class="reader-site"></span>
+            <div class="reader-controls">
+              <button type="button" id="reader-font-dec" class="reader-btn" title="글자 작게">A-</button>
+              <button type="button" id="reader-font-inc" class="reader-btn" title="글자 크게">A+</button>
+              <button type="button" class="reader-btn reader-theme-btn" data-reader-theme="dark" aria-pressed="true">다크</button>
+              <button type="button" class="reader-btn reader-theme-btn" data-reader-theme="sepia" aria-pressed="false">세피아</button>
+              <button type="button" class="reader-btn reader-theme-btn" data-reader-theme="light" aria-pressed="false">라이트</button>
+              <button type="button" id="reader-close-btn" class="reader-btn reader-close-btn">원본 보기</button>
+            </div>
+          </div>
+          <div id="reader-article" class="reader-article"></div>
+        </article>
         <!-- 새 탭(시작 페이지) 대시보드 뷰 -->
         <section id="new-tab-dashboard" class="new-tab-dashboard">
           <div class="ntp-content">
@@ -204,6 +240,11 @@
 
         <div id="panel-bookmarks" class="sidebar-panel" role="tabpanel" hidden>
           <div class="panel-inner">
+            <div class="panel-actions bookmark-io-actions">
+              <button type="button" id="export-bookmarks-btn" class="text-btn">내보내기 (HTML/JSON)</button>
+              <button type="button" id="import-bookmarks-btn" class="text-btn">가져오기</button>
+            </div>
+            <p id="bookmark-io-status" class="panel-hint bookmark-io-status" hidden></p>
             <ul id="sidebar-bookmarks-list" class="sidebar-list"></ul>
           </div>
         </div>

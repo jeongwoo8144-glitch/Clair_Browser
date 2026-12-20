@@ -197,6 +197,27 @@ app.whenReady().then(async () => {
   for (const w of windows()) if (w !== win) w.close();
   await sleep(1000);
 
+  // Top 3 신기능 검증: 사이트별 광고 차단 토글, 세로 탭, 읽기 모드, 북마크 HTML 생성
+  const top3Url = `${url}top3-check`;
+  await ui(`createTab('${top3Url}', true); 1`);
+  const top3Page = await guest(top3Url);
+  await until(() => ui('getActiveTab()?.webviewReady === true'), 5000);
+  await ui("window.browserAPI.toggleAdblockHost('127.0.0.1')");
+  check('adblock shield allowlist lets ad load', (await top3Page.executeJavaScript("fetch('https://securepubads.g.doubleclick.net/tag/js/gpt.js', {mode:'no-cors'}).then(() => 'loaded', () => 'blocked')")) === 'loaded');
+  await ui("window.browserAPI.toggleAdblockHost('127.0.0.1')");
+  check('adblock shield re-enables blocking', (await top3Page.executeJavaScript("fetch('https://securepubads.g.doubleclick.net/tag/js/gpt.js', {mode:'no-cors'}).then(() => 'loaded', () => 'blocked')")) === 'blocked');
+
+  await ui('verticalTabsBtn.click(); 1');
+  check('vertical tabs layout toggles on', await ui("browserShell.classList.contains('vertical-tabs') && verticalTabRail.contains(tabStrip)"));
+  await ui('verticalTabsBtn.click(); 1');
+  check('vertical tabs layout toggles off', await ui("!browserShell.classList.contains('vertical-tabs') && !verticalTabRail.contains(tabStrip)"));
+
+  await ui('readerModeBtn.click(); 1');
+  check('reader mode renders article safely', await until(() => ui("!readerView.hidden && readerArticle.textContent.includes('ok') && !document.getElementById('pwn')"), 5000));
+  await ui('readerModeBtn.click(); 1');
+  check('reader mode closes cleanly', await ui('readerView.hidden === true'));
+  check('bookmark HTML export format valid', await ui("buildNetscapeBookmarksHtml([{title:'Clair',url:'https://example.com'}]).includes('NETSCAPE-Bookmark-file-1')"));
+
   // 차단기의 숨김 규칙이 브라우저 화면(UI)에는 적용되지 않아야 함
   await win.webContents.reload(); await until(() => ui('tabs.length === 1')); await sleep(2000);
   await ui(`document.body.insertAdjacentHTML('beforeend', '<ins class="adsbygoogle" id="probe" style="width:10px;height:10px">a</ins><div id="ad-banner">a</div>'); 1`);

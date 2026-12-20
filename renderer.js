@@ -23,12 +23,29 @@ let tabCounter = 0;
 let currentEngineIndex = 0;
 let bookmarks = loadStorage('nova_bookmarks', DEFAULT_BOOKMARKS);
 let historyList = loadStorage('nova_history', []);
+let adblockAllowlist = new Set();
+let verticalTabsEnabled = localStorage.getItem('clair_vertical_tabs') === '1';
+let readerFontSize = Number(localStorage.getItem('clair_reader_font_size')) || 18;
+let readerTheme = localStorage.getItem('clair_reader_theme') || 'dark';
 
 // DOM 참조
+const browserShell = document.querySelector('.browser-shell');
+const titlebar = document.querySelector('.titlebar');
+const brandBadge = document.querySelector('.brand-badge');
+const verticalTabRail = document.getElementById('vertical-tab-rail');
 const tabStrip = document.getElementById('tab-strip');
 const newTabBtn = document.getElementById('new-tab-btn');
 const viewportsContainer = document.getElementById('viewports-container');
 const newTabDashboard = document.getElementById('new-tab-dashboard');
+const readerView = document.getElementById('reader-view');
+const readerSite = document.getElementById('reader-site');
+const readerArticle = document.getElementById('reader-article');
+const readerModeBtn = document.getElementById('reader-mode-btn');
+const verticalTabsBtn = document.getElementById('vertical-tabs-btn');
+const adblockShieldBtn = document.getElementById('adblock-shield-btn');
+const exportBookmarksBtn = document.getElementById('export-bookmarks-btn');
+const importBookmarksBtn = document.getElementById('import-bookmarks-btn');
+const bookmarkIoStatus = document.getElementById('bookmark-io-status');
 const omniboxForm = document.getElementById('omnibox-form');
 const urlInput = document.getElementById('url-input');
 const engineBtn = document.getElementById('engine-btn');
@@ -177,22 +194,248 @@ function createTab(initialUrl = NEW_TAB_URL, activate = true, partition = null) 
   return tabObj;
 }
 
+function animateTabFlip(el, prevPos, vertical = false) {
+  const rect = el.getBoundingClientRect();
+  const shift = prevPos - (vertical ? rect.top : rect.left);
+  if (Math.abs(shift) < 1) return;
+  el.style.transition = 'none';
+  el.style.transform = vertical ? `translate3d(0, ${shift}px, 0)` : `translate3d(${shift}px, 0, 0)`;
+  el.getBoundingClientRect();
+  el.style.transition = 'transform 0.16s cubic-bezier(0.2, 0, 0, 1)';
+  el.style.transform = '';
+  const clear = () => { el.style.transition = ''; };
+  el.addEventListener('transitionend', clear, { once: true });
+  setTimeout(clear, 200);
+}
+
 function wireTabEvents(tab, closeBtn) {
+  let drag = null;
+
+  const resetTabVisual = () => {
+    tab.tabBtn.classList.remove('is-dragging', 'is-detaching');
+    tabStrip.classList.remove('is-reordering');
+    tab.tabBtn.style.transform = '';
+    tab.tabBtn.style.transition = '';
+  };
+
+  const finalizeDetach = async (state) => {
+    if (state.finalized) return;
+    state.finalized = true;
+    const id = state.dragId;
+    if (drag === state) drag = null;
+    resetTabVisual();
+    if (id != null) {
+      await window.browserAPI?.endTabDrag(id);
+      closeTab(tab.id);
+    }
+  };
+
+  const finalizeWindowDrag = async (state) => {
+    if (state.finalized) return;
+    state.finalized = true;
+    const id = state.dragId;
+    if (drag === state) drag = null;
+    if (id != null) await window.browserAPI?.endTabDrag(id);
+  };
+
   tab.tabBtn.addEventListener('click', (e) => {
     if (closeBtn.contains(e.target)) return;
     selectTab(tab.id);
   });
 
-  // 탭을 탭 줄 밖으로 끌어다 놓으면 새 창으로 분리
+  // 크롬 스타일 부드러운 탭 드래그: 스트립 내 FLIP 순서 변경 + 밖으로 끌면 즉시 창 분리 + 다른 창 합치기
   tab.tabBtn.addEventListener('pointerdown', (e) => {
-    if (e.button === 0 && !closeBtn.contains(e.target)) tab.tabBtn.setPointerCapture(e.pointerId);
+    if (e.button !== 0 || closeBtn.contains(e.target)) return;
+    selectTab(tab.id);
+    const rect = tab.tabBtn.getBoundingClientRect();
+    tab.tabBtn.setPointerCapture(e.pointerId);
+    drag = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      offsetX: e.clientX - rect.left,
+      offsetY: e.clientY - rect.top,
+      dragging: false,
+      mode: null,
+      starting: false,
+      dragId: null,
+      released: false,
+      finalized: false,
+      rafId: null
+    };
   });
-  tab.tabBtn.addEventListener('pointerup', (e) => {
-    if (e.button !== 0 || !tab.tabBtn.hasPointerCapture(e.pointerId)) return;
+
+  tab.tabBtn.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+
+    if (drag.mode === 'detach' || drag.mode === 'window') {
+      if (drag.dragId != null && !drag.rafId) {
+        const id = drag.dragId;
+        drag.rafId = requestAnimationFrame(() => {
+          if (drag) drag.rafId = null;
+          window.browserAPI?.moveTabDrag(id);
+        });
+      }
+      return;
+    }
+
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (!drag.dragging) {
+      if (Math.hypot(dx, dy) < 5) return;
+      if (tabs.length === 1) {
+        drag.mode = 'window';
+        drag.starting = true;
+        const state = drag;
+        window.browserAPI?.startTabDrag({
+          mode: 'window',
+          url: tab.url,
+          partition: tab.partition,
+          offsetX: Math.round(e.clientX),
+          offsetY: Math.round(e.clientY)
+        }).then((id) => {
+          state.dragId = id;
+          if (state.released) finalizeWindowDrag(state);
+          else if (id != null) window.browserAPI?.moveTabDrag(id);
+        });
+        return;
+      }
+      drag.dragging = true;
+      tab.tabBtn.classList.add('is-dragging');
+      tabStrip.classList.add('is-reordering');
+    }
+
     const strip = tabStrip.getBoundingClientRect();
-    const outside = e.clientY > strip.bottom + 40 || e.clientY < strip.top - 40 || e.clientX < 0 || e.clientX > window.innerWidth;
-    if (outside) detachTab(tab);
+    const outside = verticalTabsEnabled
+      ? (e.clientX > strip.right + 44 || e.clientX < strip.left - 30 || e.clientY < -20 || e.clientY > window.innerHeight + 20)
+      : (e.clientY > strip.bottom + 36 || e.clientY < strip.top - 36 || e.clientX < -20 || e.clientX > window.innerWidth + 20);
+    if (outside && !drag.starting) {
+      drag.mode = 'detach';
+      drag.starting = true;
+      tab.tabBtn.style.transform = '';
+      tab.tabBtn.classList.add('is-detaching');
+      const state = drag;
+      window.browserAPI?.startTabDrag({
+        mode: 'detach',
+        url: tab.url,
+        partition: tab.partition,
+        offsetX: Math.round(state.offsetX + 44),
+        offsetY: Math.round(state.offsetY + 6)
+      }).then((id) => {
+        state.dragId = id;
+        if (state.released) finalizeDetach(state);
+        else if (id != null) window.browserAPI?.moveTabDrag(id);
+      });
+      return;
+    }
+
+    // 탭 스트립 내 실시간 이동 + FLIP 이웃 탭 스왑 (가로/세로 탭 모두 지원)
+    const idx = tabs.indexOf(tab);
+    if (verticalTabsEnabled) {
+      tab.tabBtn.style.transform = `translate3d(0, ${dy}px, 0)`;
+      const curRect = tab.tabBtn.getBoundingClientRect();
+      const center = curRect.top + curRect.height / 2;
+      let swapped = false;
+      if (idx > 0) {
+        const prev = tabs[idx - 1];
+        const prevRect = prev.tabBtn.getBoundingClientRect();
+        if (center < prevRect.top + prevRect.height / 2) {
+          tabs[idx] = prev;
+          tabs[idx - 1] = tab;
+          const beforeSwap = tab.tabBtn.getBoundingClientRect().top;
+          tabStrip.insertBefore(tab.tabBtn, prev.tabBtn);
+          const afterSwap = tab.tabBtn.getBoundingClientRect().top;
+          drag.startY += (afterSwap - beforeSwap);
+          tab.tabBtn.style.transform = `translate3d(0, ${e.clientY - drag.startY}px, 0)`;
+          animateTabFlip(prev.tabBtn, prevRect.top, true);
+          swapped = true;
+        }
+      }
+      if (!swapped && idx < tabs.length - 1) {
+        const next = tabs[idx + 1];
+        const nextRect = next.tabBtn.getBoundingClientRect();
+        if (center > nextRect.top + nextRect.height / 2) {
+          tabs[idx] = next;
+          tabs[idx + 1] = tab;
+          const beforeSwap = tab.tabBtn.getBoundingClientRect().top;
+          tabStrip.insertBefore(next.tabBtn, tab.tabBtn);
+          const afterSwap = tab.tabBtn.getBoundingClientRect().top;
+          drag.startY += (afterSwap - beforeSwap);
+          tab.tabBtn.style.transform = `translate3d(0, ${e.clientY - drag.startY}px, 0)`;
+          animateTabFlip(next.tabBtn, nextRect.top, true);
+        }
+      }
+    } else {
+      tab.tabBtn.style.transform = `translate3d(${dx}px, 0, 0)`;
+      const curRect = tab.tabBtn.getBoundingClientRect();
+      const center = curRect.left + curRect.width / 2;
+      let swapped = false;
+      if (idx > 0) {
+        const prev = tabs[idx - 1];
+        const prevRect = prev.tabBtn.getBoundingClientRect();
+        if (center < prevRect.left + prevRect.width / 2) {
+          tabs[idx] = prev;
+          tabs[idx - 1] = tab;
+          const beforeSwap = tab.tabBtn.getBoundingClientRect().left;
+          tabStrip.insertBefore(tab.tabBtn, prev.tabBtn);
+          const afterSwap = tab.tabBtn.getBoundingClientRect().left;
+          drag.startX += (afterSwap - beforeSwap);
+          tab.tabBtn.style.transform = `translate3d(${e.clientX - drag.startX}px, 0, 0)`;
+          animateTabFlip(prev.tabBtn, prevRect.left, false);
+          swapped = true;
+        }
+      }
+      if (!swapped && idx < tabs.length - 1) {
+        const next = tabs[idx + 1];
+        const nextRect = next.tabBtn.getBoundingClientRect();
+        if (center > nextRect.left + nextRect.width / 2) {
+          tabs[idx] = next;
+          tabs[idx + 1] = tab;
+          const beforeSwap = tab.tabBtn.getBoundingClientRect().left;
+          tabStrip.insertBefore(next.tabBtn, tab.tabBtn);
+          const afterSwap = tab.tabBtn.getBoundingClientRect().left;
+          drag.startX += (afterSwap - beforeSwap);
+          tab.tabBtn.style.transform = `translate3d(${e.clientX - drag.startX}px, 0, 0)`;
+          animateTabFlip(next.tabBtn, nextRect.left, false);
+        }
+      }
+    }
   });
+
+  const onPointerEnd = (e) => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const state = drag;
+    state.released = true;
+    if (state.rafId) {
+      cancelAnimationFrame(state.rafId);
+      state.rafId = null;
+    }
+    if (tab.tabBtn.hasPointerCapture(e.pointerId)) {
+      tab.tabBtn.releasePointerCapture(e.pointerId);
+    }
+
+    if (state.mode === 'detach') {
+      if (state.dragId != null) finalizeDetach(state);
+      return;
+    }
+    if (state.mode === 'window') {
+      if (state.dragId != null) finalizeWindowDrag(state);
+      else drag = null;
+      return;
+    }
+
+    drag = null;
+    if (state.dragging) {
+      tab.tabBtn.style.transition = 'transform 0.14s cubic-bezier(0.2, 0, 0, 1)';
+      tab.tabBtn.style.transform = 'translate3d(0, 0, 0)';
+      setTimeout(resetTabVisual, 150);
+    } else {
+      resetTabVisual();
+    }
+  };
+
+  tab.tabBtn.addEventListener('pointerup', onPointerEnd);
+  tab.tabBtn.addEventListener('pointercancel', onPointerEnd);
 
   // 마우스 휠 클릭(가운데 버튼)으로 탭 닫기
   tab.tabBtn.addEventListener('auxclick', (e) => {
@@ -352,13 +595,14 @@ function selectTab(tabId) {
         if (!isNewTab) t.webview.src = t.url;
       }
       newTabDashboard.hidden = !isNewTab;
-      t.webview.hidden = isNewTab;
+      t.webview.hidden = isNewTab || !!t.readerMode;
       t.tabBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     } else {
       t.webview.hidden = true;
     }
   }
 
+  syncReaderOverlay(target);
   focusPage(target);
   updateToolbarState();
 }
@@ -396,6 +640,9 @@ async function detachTab(tab) {
 function navigateTab(tab, rawInput) {
   const targetUrl = resolveInputToUrl(rawInput);
   tab.url = targetUrl;
+  tab.readerMode = false;
+  tab.readerData = null;
+  if (tab.id === activeTabId) readerView.hidden = true;
 
   if (targetUrl === NEW_TAB_URL) {
     discardWebview(tab); // 홈으로 가면 이전 페이지를 메모리에서 내림
@@ -448,8 +695,285 @@ function updateToolbarState() {
   const isBookmarked = bookmarks.some((b) => b.url === tab.url);
   bookmarkStarBtn.setAttribute('aria-pressed', String(isBookmarked));
 
+  // 사이트별 광고 차단 방패 상태
+  const host = getNormalizedHost(tab.url);
+  if (!host) {
+    adblockShieldBtn.disabled = true;
+    adblockShieldBtn.classList.remove('is-off');
+    adblockShieldBtn.setAttribute('aria-pressed', 'true');
+    adblockShieldBtn.title = '웹 페이지에서 사이트별 광고 차단을 제어할 수 있습니다';
+  } else {
+    const isOff = adblockAllowlist.has(host);
+    adblockShieldBtn.disabled = false;
+    adblockShieldBtn.classList.toggle('is-off', isOff);
+    adblockShieldBtn.setAttribute('aria-pressed', String(!isOff));
+    adblockShieldBtn.title = isOff
+      ? `${host}: 광고 차단 꺼짐 (클릭하여 다시 켜기)`
+      : `${host}: 광고 차단 켜짐 (클릭하여 이 사이트 예외 추가)`;
+  }
+
+  // 읽기 모드 상태
+  const canRead = /^https?:\/\//i.test(tab.url);
+  readerModeBtn.disabled = !canRead;
+  readerModeBtn.setAttribute('aria-pressed', String(!!tab.readerMode));
+
   // 배율 표시
   zoomLevelBadge.textContent = `${Math.round(tab.zoomFactor * 100)}%`;
+}
+
+function getNormalizedHost(url) {
+  if (!/^https?:\/\//i.test(url || '')) return '';
+  try {
+    return new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+// ---- 세로 탭 레이아웃 전환 ----
+function applyVerticalTabs(enabled) {
+  verticalTabsEnabled = !!enabled;
+  localStorage.setItem('clair_vertical_tabs', verticalTabsEnabled ? '1' : '0');
+  browserShell.classList.toggle('vertical-tabs', verticalTabsEnabled);
+  verticalTabRail.hidden = !verticalTabsEnabled;
+  verticalTabsBtn.setAttribute('aria-pressed', String(verticalTabsEnabled));
+  if (verticalTabsEnabled) {
+    verticalTabRail.appendChild(tabStrip);
+    verticalTabRail.appendChild(newTabBtn);
+  } else {
+    brandBadge.after(tabStrip, newTabBtn);
+  }
+}
+
+// ---- 읽기 모드 (Reader Mode) ----
+function applyReaderAppearance() {
+  readerView.dataset.theme = readerTheme;
+  readerArticle.style.setProperty('--reader-font-size', `${readerFontSize}px`);
+  document.querySelectorAll('.reader-theme-btn').forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.readerTheme === readerTheme));
+  });
+}
+
+function syncReaderOverlay(tab) {
+  if (!tab || !tab.readerMode || !tab.readerData) {
+    readerView.hidden = true;
+    return;
+  }
+  renderReaderData(tab.readerData);
+  readerView.hidden = false;
+}
+
+function renderReaderData(data) {
+  readerSite.textContent = data.site || data.url || '';
+  readerArticle.textContent = '';
+  const h1 = document.createElement('h1');
+  h1.textContent = data.title || '제목 없음';
+  readerArticle.appendChild(h1);
+
+  if (data.meta) {
+    const meta = document.createElement('p');
+    meta.className = 'reader-meta';
+    meta.textContent = data.meta;
+    readerArticle.appendChild(meta);
+  }
+
+  for (const block of data.blocks || []) {
+    if (block.type === 'img') {
+      if (!/^https?:\/\//i.test(block.src || '')) continue;
+      const img = document.createElement('img');
+      img.src = block.src;
+      img.alt = block.alt || '';
+      img.loading = 'lazy';
+      readerArticle.appendChild(img);
+    } else if (block.type === 'list') {
+      const list = document.createElement(block.ordered ? 'ol' : 'ul');
+      for (const item of block.items || []) {
+        const li = document.createElement('li');
+        li.textContent = item;
+        list.appendChild(li);
+      }
+      readerArticle.appendChild(list);
+    } else {
+      const tag = ['h2', 'h3', 'blockquote', 'pre'].includes(block.type) ? block.type : 'p';
+      const el = document.createElement(tag);
+      el.textContent = block.text || '';
+      readerArticle.appendChild(el);
+    }
+  }
+  readerArticle.scrollTop = 0;
+}
+
+async function toggleReaderMode() {
+  const tab = getActiveTab();
+  if (!tab || !/^https?:\/\//i.test(tab.url) || !tab.webviewReady) return;
+
+  if (tab.readerMode) {
+    tab.readerMode = false;
+    readerView.hidden = true;
+    tab.webview.hidden = false;
+    updateToolbarState();
+    return;
+  }
+
+  try {
+    const extracted = await tab.webview.executeJavaScript(`(() => {
+      const pickRoot = () => {
+        const direct = document.querySelector('article, main, [role="main"]');
+        if (direct && (direct.innerText || '').trim().length > 200) return direct;
+        let best = document.body;
+        let bestScore = 0;
+        for (const el of document.querySelectorAll('article, main, section, div')) {
+          const textLen = (el.innerText || '').trim().length;
+          if (textLen < 200 || textLen > 200000) continue;
+          const pCount = el.querySelectorAll('p').length;
+          const linkLen = [...el.querySelectorAll('a')].reduce((s, a) => s + (a.innerText || '').length, 0);
+          const score = pCount * 40 + textLen * (1 - Math.min(0.9, linkLen / Math.max(1, textLen)));
+          if (score > bestScore) { bestScore = score; best = el; }
+        }
+        return best || document.body;
+      };
+      const root = pickRoot();
+      const blocks = [];
+      const seen = new Set();
+      const skip = 'nav, header, footer, aside, script, style, noscript, form, button, [aria-hidden="true"]';
+      for (const el of root.querySelectorAll('h2, h3, p, blockquote, pre, ul, ol, img')) {
+        if (el.closest(skip)) continue;
+        const tag = el.tagName.toLowerCase();
+        if (tag === 'img') {
+          const src = el.currentSrc || el.src || '';
+          if (src && (el.naturalWidth || 300) >= 180) blocks.push({ type: 'img', src, alt: el.alt || '' });
+          continue;
+        }
+        if (tag === 'ul' || tag === 'ol') {
+          const items = [...el.children].map((li) => (li.innerText || '').trim()).filter(Boolean);
+          if (items.length) blocks.push({ type: 'list', ordered: tag === 'ol', items });
+          continue;
+        }
+        if (tag === 'p' && el.closest('blockquote, li')) continue;
+        const text = (el.innerText || '').trim();
+        if (!text || text.length < (tag === 'p' ? 20 : 2) || seen.has(text)) continue;
+        seen.add(text);
+        blocks.push({ type: tag, text });
+        if (blocks.length >= 250) break;
+      }
+      if (blocks.length === 0) {
+        const fallback = (document.body?.innerText || '').trim().slice(0, 12000);
+        if (fallback) blocks.push({ type: 'p', text: fallback });
+      }
+      const h1 = document.querySelector('h1')?.innerText?.trim();
+      const byline = document.querySelector('meta[name="author"]')?.content || '';
+      return {
+        title: h1 || document.title || location.hostname,
+        site: location.hostname,
+        url: location.href,
+        meta: [byline, location.hostname].filter(Boolean).join(' · '),
+        blocks
+      };
+    })()`);
+
+    tab.readerData = extracted;
+    tab.readerMode = true;
+    tab.webview.hidden = true;
+    syncReaderOverlay(tab);
+    updateToolbarState();
+    announce('읽기 모드가 켜졌습니다.');
+  } catch {
+    announce('이 페이지에서는 읽기 모드를 추출할 수 없습니다.');
+  }
+}
+
+// ---- 북마크 & 설정 내보내기 / 가져오기 (HTML & JSON) ----
+function escapeHtml(str) {
+  return String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function buildNetscapeBookmarksHtml(list) {
+  const items = list
+    .filter((b) => /^https?:\/\//i.test(b.url || ''))
+    .map((b) => `        <DT><A HREF="${escapeHtml(b.url)}">${escapeHtml(b.title || b.url)}</A>`)
+    .join('\n');
+  return `<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">\n<TITLE>Clair Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n    <DT><H3>Clair 북마크</H3>\n    <DL><p>\n${items}\n    </DL><p>\n</DL><p>\n`;
+}
+
+function showBookmarkIoStatus(msg) {
+  bookmarkIoStatus.textContent = msg;
+  bookmarkIoStatus.hidden = false;
+  clearTimeout(showBookmarkIoStatus._t);
+  showBookmarkIoStatus._t = setTimeout(() => { bookmarkIoStatus.hidden = true; }, 4000);
+}
+
+async function exportBookmarksAndSettings() {
+  if (!window.browserAPI?.exportDataFile) return;
+  const jsonPayload = JSON.stringify({
+    app: 'Clair',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    bookmarks,
+    quickMemo: localStorage.getItem('nova_quick_memo') || '',
+    searchEngine: SEARCH_ENGINES[currentEngineIndex]?.id || 'google',
+    verticalTabs: verticalTabsEnabled
+  }, null, 2);
+  const res = await window.browserAPI.exportDataFile({
+    defaultName: 'clair-bookmarks.html',
+    htmlContent: buildNetscapeBookmarksHtml(bookmarks),
+    jsonContent: jsonPayload
+  });
+  if (res?.ok) {
+    showBookmarkIoStatus(res.format === 'json' ? 'Clair JSON 백업을 저장했습니다.' : 'HTML 북마크 파일을 저장했습니다.');
+  }
+}
+
+async function importBookmarksAndSettings() {
+  if (!window.browserAPI?.importDataFile) return;
+  const res = await window.browserAPI.importDataFile();
+  if (!res?.ok || !res.content) return;
+
+  const existing = new Set(bookmarks.map((b) => b.url));
+  let added = 0;
+
+  if (res.filePath.toLowerCase().endsWith('.json')) {
+    try {
+      const data = JSON.parse(res.content);
+      const list = Array.isArray(data) ? data : (Array.isArray(data.bookmarks) ? data.bookmarks : []);
+      for (const b of list) {
+        if (!b || !/^https?:\/\//i.test(b.url || '') || existing.has(b.url)) continue;
+        existing.add(b.url);
+        bookmarks.push({ title: String(b.title || b.url).slice(0, 80), url: b.url, icon: String(b.icon || b.title || '?').slice(0, 2).toUpperCase() });
+        added++;
+      }
+      if (typeof data.quickMemo === 'string' && data.quickMemo && !quickMemoArea.value) {
+        quickMemoArea.value = data.quickMemo;
+        localStorage.setItem('nova_quick_memo', data.quickMemo);
+      }
+      if (typeof data.verticalTabs === 'boolean') applyVerticalTabs(data.verticalTabs);
+      if (typeof data.searchEngine === 'string') {
+        const idx = SEARCH_ENGINES.findIndex((e) => e.id === data.searchEngine);
+        if (idx !== -1) {
+          currentEngineIndex = idx;
+          engineBadge.textContent = SEARCH_ENGINES[idx].badge;
+          ntpEngineLabel.textContent = SEARCH_ENGINES[idx].name;
+        }
+      }
+    } catch {
+      showBookmarkIoStatus('JSON 파일 형식이 올바르지 않습니다.');
+      return;
+    }
+  } else {
+    const doc = new DOMParser().parseFromString(res.content, 'text/html');
+    for (const a of doc.querySelectorAll('a[href]')) {
+      const url = a.getAttribute('href') || '';
+      if (!/^https?:\/\//i.test(url) || existing.has(url)) continue;
+      const title = (a.textContent || url).trim().slice(0, 80);
+      existing.add(url);
+      bookmarks.push({ title, url, icon: title.slice(0, 2).toUpperCase() });
+      added++;
+    }
+  }
+
+  saveStorage('nova_bookmarks', bookmarks);
+  renderBookmarks();
+  updateToolbarState();
+  showBookmarkIoStatus(added > 0 ? `북마크 ${added}개를 가져왔습니다.` : '새로 추가할 북마크가 없습니다 (이미 존재).');
 }
 
 // 검색엔진 전환
@@ -734,9 +1258,75 @@ function initEvents() {
     window.browserAPI.onOpenUrlInNewTab((url, partition) => {
       createTab(url, true, partition);
     });
+
+    window.browserAPI.getAdblockAllowlist?.().then((list) => {
+      adblockAllowlist = new Set(list || []);
+      updateToolbarState();
+    });
+    window.browserAPI.onAdblockAllowlistUpdated?.((list) => {
+      adblockAllowlist = new Set(list || []);
+      updateToolbarState();
+    });
+
+    window.browserAPI.onDropTarget((active) => {
+      tabStrip.classList.toggle('is-drop-target', !!active);
+    });
+
+    window.browserAPI.onAttachTab(({ url, partition, clientX }) => {
+      tabStrip.classList.remove('is-drop-target');
+      const newTab = createTab(url, true, partition);
+      if (typeof clientX === 'number' && tabs.length > 1) {
+        const targetIdx = tabs.findIndex((t) => {
+          if (t === newTab) return false;
+          const r = t.tabBtn.getBoundingClientRect();
+          return clientX < r.left + r.width / 2;
+        });
+        if (targetIdx !== -1) {
+          const curIdx = tabs.indexOf(newTab);
+          tabs.splice(curIdx, 1);
+          tabs.splice(targetIdx, 0, newTab);
+          tabStrip.insertBefore(newTab.tabBtn, tabs[targetIdx + 1].tabBtn);
+        }
+      }
+    });
   }
 
   // 단축키 지원 (Ctrl+T, Ctrl+W, Ctrl+L, Ctrl+R, Alt+Left/Right)
+  adblockShieldBtn?.addEventListener('click', async () => {
+    const tab = getActiveTab();
+    const host = getNormalizedHost(tab?.url);
+    if (!host || !window.browserAPI?.toggleAdblockHost) return;
+    const res = await window.browserAPI.toggleAdblockHost(host);
+    adblockAllowlist = new Set(res.list || []);
+    updateToolbarState();
+    announce(res.allowed ? `${host}에서 광고 차단을 껐습니다.` : `${host}에서 광고 차단을 켰습니다.`);
+    if (tab.webviewReady) tab.webview.reload();
+  });
+
+  readerModeBtn?.addEventListener('click', toggleReaderMode);
+  document.getElementById('reader-close-btn')?.addEventListener('click', toggleReaderMode);
+  document.getElementById('reader-font-dec')?.addEventListener('click', () => {
+    readerFontSize = Math.max(13, readerFontSize - 2);
+    localStorage.setItem('clair_reader_font_size', String(readerFontSize));
+    applyReaderAppearance();
+  });
+  document.getElementById('reader-font-inc')?.addEventListener('click', () => {
+    readerFontSize = Math.min(28, readerFontSize + 2);
+    localStorage.setItem('clair_reader_font_size', String(readerFontSize));
+    applyReaderAppearance();
+  });
+  document.querySelectorAll('.reader-theme-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      readerTheme = btn.dataset.readerTheme || 'dark';
+      localStorage.setItem('clair_reader_theme', readerTheme);
+      applyReaderAppearance();
+    });
+  });
+
+  verticalTabsBtn?.addEventListener('click', () => applyVerticalTabs(!verticalTabsEnabled));
+  exportBookmarksBtn?.addEventListener('click', exportBookmarksAndSettings);
+  importBookmarksBtn?.addEventListener('click', importBookmarksAndSettings);
+
   window.addEventListener('keydown', handleShortcut);
 
   function handleShortcut(e) {
@@ -802,6 +1392,8 @@ window.addEventListener('storage', () => {
 });
 
 // 초기화 실행
+applyReaderAppearance();
+applyVerticalTabs(verticalTabsEnabled);
 updateClock();
 setInterval(updateClock, 15000);
 renderBookmarks();
